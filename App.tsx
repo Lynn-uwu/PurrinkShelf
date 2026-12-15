@@ -21,7 +21,7 @@ const XLSX_NAME = 'PurrinkShelf books.xlsx';
 import {LOG_PATH, installGlobalHandler, log, recentLog, reportError, setErrorScreen} from './src/log';
 import {ICONS, IconName} from './src/icons';
 import {readText, readZip, removePaper, writeText, writeZip} from './src/native';
-import {Chapter, Entry, copyImage, copyText, currentFile, currentNote, currentPage, epubContents, epubMeta, jumpTo, openAt, pageText, turnTo, parseOpf, hasNative, listDir, openBook, openFileManager, pasteIntoNote, screenshotDir, storageRoots} from './src/native';
+import {Chapter, Entry, copyImage, copyText, closeView, currentFile, currentNote, currentPage, openStay, epubContents, epubMeta, jumpTo, openAt, pageText, turnTo, parseOpf, hasNative, listDir, openBook, openFileManager, pasteIntoNote, screenshotDir, storageRoots} from './src/native';
 
 const {width: W, height: H} = Dimensions.get('window');
 const S = Math.min(W, H) / 702; // designed for a 702-wide screen, then scaled
@@ -1872,22 +1872,31 @@ const cutShort = (have?: string, full?: string) => !!have && have.length === 200
       if (err) setMessage(`The reader didn't open the book.\n\n${err}`);
       return;
     }
-    // not checked yet: open the volume; once PurrinkShelf is opened inside it, it finds the chapter's page and turns to it
-    const vol = volName(b, file) || 'the book';
-    const arm = async () => {
-      await opened();
-      pendingJump.current = {key: b.key, file, i};
-      log('open, then find', `${c.t} in ${file.split('/').pop()}`);
-      read(file);
-    };
-    if (settings.chapterTipSeen) return arm(); // explained once; after that it just opens
-    changeSettings({chapterTipSeen: true});
-    setAskOpen({
-      title: `Open ${vol} at ${chShort(c)}`,
-      text: `${vol} opens first. Then tap PurrinkShelf in the reader's toolbar: it reads the pages, finds the one that shows ${chShort(c)}, and turns to it. After that, this volume's chapters open straight away.\n\nThis is shown only once; next time it just opens.`,
-      ok: `Open ${vol}`,
-      go: arm,
-    });
+    // not checked yet: open the volume with PluginFileAPI.openFile at the best guess, keep PurrinkShelf up
+    // while the reader loads it, then read the pages, find the one that shows the chapter and turn to it
+    await opened();
+    const guess = known ? pageGuess(file, c, known) : 0;
+    log('open, then find', `${c.t} in ${file.split('/').pop()} (starting at page ${guess})`);
+    const err = await openStay(file, guess);
+    if (err) {
+      pendingJump.current = {key: b.key, file, i}; // the reader opened it some other way: finish when PurrinkShelf is opened inside it
+      const e2 = await openBook(file, 'reader');
+      if (e2) setMessage(`The reader didn't open the book.\n\n${e2}`);
+      return;
+    }
+    let here = false;
+    for (let k = 0; k < 12 && !here; k++) {
+      await new Promise(res => setTimeout(res, 400));
+      here = (await currentFile()) === file;
+    }
+    if (here) {
+      const r = await confirmJump(b, file, i);
+      if (r === 'jumped') return;
+      log('open, then find', `not confirmed (${r}): left at page ${guess}`);
+    } else {
+      pendingJump.current = {key: b.key, file, i}; // tap PurrinkShelf in the reader's toolbar and it turns to the chapter
+    }
+    closeView();
   }
   /** while PurrinkShelf is open over a volume: find the page every chapter starts on, by its title (once per page count) */
   async function mapChapters(l: Lib, key: string, file: string, pages: number) {
@@ -2033,7 +2042,7 @@ const cutShort = (have?: string, full?: string) => !!have && have.length === 200
 
   async function read(path: string) {
     log('open book', path);
-    const err = await openBook(path, 'reader');
+    const err = await openBook(path); // PluginFileAPI.openFile(full path, -1), at the last page read
     log('open book result', err || 'ok');
     if (err) setMessage(`The reader didn't open the book.\n\n${err}`);
   }

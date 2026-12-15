@@ -44,26 +44,35 @@ export async function extractEpubCover(epub: string, out: string): Promise<strin
   }
 }
 
+/** formats Supernote's reader opens through the plugin kit (PluginFileAPI.openFile) */
+export const KIT_OPENS = /\.(pdf|epub|cbz|xps|fb2|note)$/i;
+
 /**
- * Open a book in Supernote's reader.
- * Tries, in order: the Document reader directly, the file browser, then the plugin kit.
- * Returns null on success (as far as Android can tell), or an explanation.
+ * Open a book in Supernote's reader, at the last page read.
+ * First the plugin kit's own PluginFileAPI.openFile(fullPath, -1), the supported way.
+ * Only if the kit can't (a format it doesn't take, a refusal, or no answer in 5 seconds)
+ * the older direct hand-over to the Document app is tried.
+ * Returns null on success, or an explanation.
  */
-export async function openBook(path: string, how: 'reader' | 'explorer' | 'kit' = 'reader'): Promise<string | null> {
-  try {
-    if (how === 'kit') {
-      const r: any = await PluginFileAPI.openFile(path, -1);
-      if (r && r.success === false) return r.error?.message || 'The reader refused the book.';
-    } else {
-      if (!N) return 'PurrinkShelf was installed without its native part.';
-      await N.openDocument(path, how);
+export async function openBook(path: string, how: 'reader' | 'explorer' | 'kit' = 'kit'): Promise<string | null> {
+  const close = () => setTimeout(() => { PluginManager.closePluginView().catch(() => {}); }, 600);
+  let why = '';
+  if (how === 'kit' && KIT_OPENS.test(path)) {
+    try {
+      const r: any = await Promise.race([PluginFileAPI.openFile(path, -1), new Promise(res => setTimeout(() => res({success: false, timeout: true}), 5000))]);
+      if (r && r.success === false) why = r.timeout ? 'The reader gave no answer.' : r.error?.message || 'The reader refused the book.';
+      else { close(); return null; }
+    } catch (e: any) {
+      why = e?.message || String(e);
     }
-    setTimeout(() => {
-      PluginManager.closePluginView().catch(() => {});
-    }, 600);
+  }
+  if (!N) return why || 'PurrinkShelf was installed without its native part.';
+  try {
+    await N.openDocument(path, how === 'explorer' ? 'explorer' : 'reader');
+    close();
     return null;
   } catch (e: any) {
-    return e?.message || String(e);
+    return [why, e?.message || String(e)].filter(Boolean).join('\n');
   }
 }
 
@@ -282,14 +291,30 @@ export async function openAt(path: string, page: number): Promise<string | null>
   try {
     // the kit can hang without an answer: after 4 seconds open the book the usual way instead
     const r: any = await Promise.race([PluginFileAPI.openFile(path, Math.max(0, Math.floor(page))), new Promise(res => setTimeout(() => res({success: false, timeout: true}), 4000))]);
-    if (r && r.success === false) return openBook(path);
+    if (r && r.success === false) return openBook(path, 'reader');
     setTimeout(() => {
       PluginManager.closePluginView().catch(() => {});
     }, 600);
     return null;
   } catch (e) {
-    return openBook(path);
+    return openBook(path, 'reader');
   }
+}
+
+/** open a book at a page (0-based) with PluginFileAPI.openFile and keep PurrinkShelf open over it; null when the reader took it */
+export async function openStay(path: string, page: number): Promise<string | null> {
+  if (!KIT_OPENS.test(path)) return 'not a format the kit opens';
+  try {
+    const r: any = await Promise.race([PluginFileAPI.openFile(path, Math.max(0, Math.floor(page))), new Promise(res => setTimeout(() => res({success: false, timeout: true}), 5000))]);
+    if (r && r.success === false) return r.timeout ? 'no answer' : r.error?.message || 'refused';
+    return null;
+  } catch (e: any) {
+    return e?.message || String(e);
+  }
+}
+
+export function closeView() {
+  PluginManager.closePluginView().catch(() => {});
 }
 
 /** the text on one page of the document PurrinkShelf was opened over (0-based), or '' */
